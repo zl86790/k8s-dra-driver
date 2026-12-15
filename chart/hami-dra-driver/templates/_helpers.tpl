@@ -108,16 +108,5 @@ resource.k8s.io/v1beta2
 resource.k8s.io/v1beta1
 {{- else -}}
 {{- fail "hami-dra-driver.resourceApiVersion: no supported resource.k8s.io API version found (requires v1, v1beta2, or v1beta1). Set resourceApiVersion explicitly to bypass." -}}
-{{- end }}
-{{- end }}
-
-{{/*
-WSL2 mode, derived from the WSL2Support feature gate. Returns "true" only for a
-real boolean true; the init container, main container and DeviceClass all
-derive from this one value so that they cannot disagree.
-*/}}
-{{- define "hami-dra-driver.wsl2Support" -}}
-{{- if and .Values.featureGates (hasKey .Values.featureGates "WSL2Support") (kindIs "bool" .Values.featureGates.WSL2Support) }}
-{{- if .Values.featureGates.WSL2Support }}true{{- end }}
-{{- end }}
+{{- end -}}
 {{- end }}

@@ -10,9 +10,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
 
@@ -223,5 +225,97 @@ func TestDeviceMemoryRejectsNonStringDefault(t *testing.T) {
 	output, err := templateChart(t, "--set", "featureGates.HAMiCoreSupport=false,driver.preConfiguredDeviceMemory=0")
 	if err == nil || !strings.Contains(string(output), "driver.preConfiguredDeviceMemory must be a Kubernetes Quantity string") {
 		t.Fatalf("expected Helm to reject the numeric memory budget, got %v\n%s", err, output)
+	}
+}
+
+func TestWSL2WholeGPU(t *testing.T) {
+	for _, gates := range []string{"WSL2Support=true", "WSL2Support=true,featureGates.HAMiCoreSupport=false"} {
+		pod := renderDaemonSet(t, "--set", "featureGates."+gates).Spec.Template.Spec
+		require.Len(t, pod.InitContainers, 1)
+		require.Len(t, pod.Containers, 1)
+		volumes := map[string]corev1.Volume{}
+		for _, volume := range pod.Volumes {
+			volumes[volume.Name] = volume
+		}
+		require.NotNil(t, volumes["host-wsl-driver"].HostPath)
+		require.Equal(t, "/usr/lib/wsl", volumes["host-wsl-driver"].HostPath.Path)
+		for _, name := range []string{"driver-root", "driver-root-parent", "host-root", "sysfs", "procfs", "host-vgpu", "host-tmp"} {
+			require.NotContains(t, volumes, name)
+		}
+		for _, c := range []corev1.Container{pod.InitContainers[0], pod.Containers[0]} {
+			require.Contains(t, c.VolumeMounts, corev1.VolumeMount{Name: "host-wsl-driver", MountPath: "/usr/lib/wsl", ReadOnly: true})
+			env := map[string]string{}
+			for _, v := range c.Env {
+				require.NotContains(t, env, v.Name)
+				env[v.Name] = v.Value
+			}
+			if c.Name == "init-container" {
+				require.Equal(t, "true", env["WSL2_SUPPORT"])
+				continue
+			}
+			require.Equal(t, "gpus", c.Name)
+			require.Nil(t, c.Lifecycle)
+			require.Equal(t, "/", env["NVIDIA_DRIVER_ROOT"])
+			require.Equal(t, "/", env["DRIVER_ROOT_CTR_PATH"])
+			require.Equal(t, "/usr/lib/wsl/lib", env["LD_LIBRARY_PATH"])
+			require.NotContains(t, env, "HAMI_HOST_HOOK_PATH")
+			require.NotContains(t, env, "PRE_CONFIGURED_DEVICE_MEMORY")
+			require.ElementsMatch(t, []string{"HAMiCoreSupport=false", "WSL2Support=true"},
+				strings.Split(strings.TrimSuffix(env["FEATURE_GATES"], ","), ","))
+		}
+	}
+}
+
+func TestWSL2DeviceClass(t *testing.T) {
+	for setting, deviceType := range map[string]string{
+		"featureGates.WSL2Support=true":  "gpu",
+		"featureGates.WSL2Support=false": "hami-gpu",
+		"featureGates=null":              "hami-gpu",
+	} {
+		output, err := templateChart(t, "--set", setting, "--show-only", "templates/deviceclass-hami-gpu.yaml")
+		require.NoError(t, err, "%s", output)
+		var class resourceapi.DeviceClass
+		require.NoError(t, yaml.Unmarshal(output, &class))
+		require.Len(t, class.Spec.Selectors, 1)
+		require.NotNil(t, class.Spec.Selectors[0].CEL)
+		require.Contains(t, class.Spec.Selectors[0].CEL.Expression, ".type == '"+deviceType+"'")
+	}
+}
+
+func TestWSL2Disabled(t *testing.T) {
+	pod := renderDaemonSet(t, "--set", "nvidiaDriverRoot=/run/nvidia/driver").Spec.Template.Spec
+	driver := pod.Containers[0]
+	require.NotNil(t, driver.Lifecycle)
+	require.Contains(t, driver.Lifecycle.PostStart.Exec.Command, "/usr/bin/vgpu-init.sh /usr/local/vgpu")
+	for _, v := range driver.Env {
+		require.NotEqual(t, "FEATURE_GATES", v.Name)
+	}
+	for _, volume := range pod.Volumes {
+		require.NotEqual(t, "host-wsl-driver", volume.Name)
+	}
+}
+
+func TestWSL2InvalidSettings(t *testing.T) {
+	const wsl = "featureGates.WSL2Support=true"
+	for _, gate := range []string{
+		"HAMiCoreSupport", "TimeSlicingSettings", "MPSSupport", "PassthroughSupport", "NVMLDeviceHealthCheck",
+		"DynamicMIG", "ComputeDomainCliques", "ConsumableShares", "FabricManagerPartitioning", "DeviceMetadata",
+	} {
+		output, err := templateChart(t, "--set", wsl+",featureGates."+gate+"=true")
+		require.Error(t, err, gate)
+		require.Contains(t, string(output), "featureGates."+gate)
+	}
+	for _, gate := range []string{"WSL2Support", "PassthroughSupport", "MPSSupport", "HAMiCoreSupport"} {
+		output, err := templateChart(t, "--set", wsl, "--set-string", "featureGates."+gate+"=false")
+		require.Error(t, err, gate)
+		require.Contains(t, string(output), "featureGates."+gate+" must be a boolean")
+	}
+	output, err := templateChart(t, "--set", wsl, "--set", "kubeletPlugin.containers.gpus.env[0].name=FEATURE_GATES")
+	require.Error(t, err)
+	require.Contains(t, string(output), "FEATURE_GATES")
+	for _, setting := range []string{"nvidiaDriverRoot=/run/nvidia/driver", "monitor.enabled=true", "maskNvidiaDriverParams=true"} {
+		output, err := templateChart(t, "--set", wsl, "--set", setting)
+		require.Error(t, err, setting)
+		require.Contains(t, string(output), strings.SplitN(setting, "=", 2)[0])
 	}
 }

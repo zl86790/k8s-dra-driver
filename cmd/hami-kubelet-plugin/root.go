@@ -20,15 +20,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"k8s.io/klog/v2"
 )
 
 type root string
-
-// getDriverLibraryPath returns path to `libnvidia-ml.so.1` in the driver root.
-// The folder for this file is also expected to be the location of other driver files.
 
 var librarySearchPaths = []string{
 	"/usr/lib64",
@@ -42,39 +38,21 @@ var librarySearchPaths = []string{
 }
 
 func (r root) getDriverLibraryPath() (string, error) {
-	libraryPath, err := r.findFile("libnvidia-ml.so.1", append(slices.Clone(librarySearchPaths), wsl2ExtraSearchPaths()...)...)
-	if err != nil {
-		return "", err
+	if wsl2Enabled() {
+		return r.findFile(wslDriverLibDir + "/libnvidia-ml.so.1")
 	}
-
-	return libraryPath, nil
+	return r.findFile("libnvidia-ml.so.1", librarySearchPaths...)
 }
 
 func (r root) getFMLibraryPath() (string, error) {
-	libraryPath, err := r.findFile("libnvfm.so", librarySearchPaths...)
-	if err != nil {
-		return "", err
-	}
-	return libraryPath, nil
+	return r.findFile("libnvfm.so", librarySearchPaths...)
 }
 
-// getNvidiaSMIPath returns path to the `nvidia-smi` executable in the driver root.
 func (r root) getNvidiaSMIPath() (string, error) {
-	binarySearchPaths := []string{
-		"/opt/bin",
-		"/usr/bin",
-		"/usr/sbin",
-		"/bin",
-		"/sbin",
-		"/usr/local/bin",
+	if wsl2Enabled() {
+		return r.findFile(wslDriverLibDir + "/nvidia-smi")
 	}
-
-	binaryPath, err := r.findFile("nvidia-smi", append(binarySearchPaths, wsl2ExtraSearchPaths()...)...)
-	if err != nil {
-		return "", err
-	}
-
-	return binaryPath, nil
+	return r.findFile("nvidia-smi", "/opt/bin", "/usr/bin", "/usr/sbin", "/bin", "/sbin", "/usr/local/bin")
 }
 
 // isDevRoot checks whether the specified root is a dev root.

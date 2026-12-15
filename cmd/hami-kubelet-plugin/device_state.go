@@ -197,14 +197,14 @@ func NewDeviceState(ctx context.Context, config *Config) (*DeviceState, error) {
 	}
 
 	klog.V(2).Infof("Warming up CDI device spec cache for GPUs %v", fullGPUuuids)
-	cdi.WarmupDevSpecCache(fullGPUuuids)
-
 	if wsl2Enabled() {
 		// Fail before any device is announced if the WSL CDI spec cannot be
 		// generated in this container.
 		if err := wsl2ValidateCDI(cdi, fullGPUuuids); err != nil {
 			return nil, fmt.Errorf("WSL2 CDI validation failed: %w", err)
 		}
+	} else {
+		cdi.WarmupDevSpecCache(fullGPUuuids)
 	}
 
 	var hamiCoreManager *HAMiCoreManager
@@ -346,18 +346,17 @@ func (s *DeviceState) Prepare(ctx context.Context, claim *resourceapi.ResourceCl
 	// negative side effects during Unprepare() (currently a noop in this case:
 	// unprepare noop: claim preparation started but not completed).
 	preparedClaim, exists := cp.V2.PreparedClaims[claimUID]
+	if wsl2Enabled() {
+		if err := s.validateWSL2Claim(claim, &preparedClaim); err != nil {
+			return nil, fmt.Errorf("invalid WSL2 claim %s: %w", claimUID, err)
+		}
+	}
 	if exists && preparedClaim.CheckpointState == ClaimCheckpointStatePrepareCompleted {
 		if wsl2Enabled() {
-			// The WSL CDI spec never fails for an unknown GPU UUID, so the
-			// checkpointed devices have to be matched against the current GPU
-			// explicitly before they are reused.
-			if err := s.wsl2VerifyPreparedIdentity(claim, &preparedClaim); err != nil {
-				return nil, fmt.Errorf("refusing to reuse the prepared devices of claim %s: %w", claimUID, err)
+			if err := s.cdi.ensureClaimSpecFile(claimUID, preparedClaim.PreparedDevices); err != nil {
+				return nil, fmt.Errorf("restoring CDI spec for claim %s: %w", claimUID, err)
 			}
 		}
-		// Make this a noop. Associated device(s) has/ave been prepared by us.
-		// Prepare() must be idempotent, as it may be invoked more than once per
-		// claim (and actual device preparation must happen at most once).
 		klog.V(4).Infof("Skip prepare: claim already in PrepareCompleted state: %s", ResourceClaimToString(claim))
 		return preparedClaim.PreparedDevices.GetDevices(), nil
 	}

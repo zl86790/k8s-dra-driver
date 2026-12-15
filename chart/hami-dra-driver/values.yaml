@@ -76,6 +76,11 @@ driver:
 
 # Feature gates forwarded to the hami-kubelet-plugin binary as the
 # FEATURE_GATES environment variable.
+# Use booleans for gates that control mounts or RBAC and for all gates in WSL2 mode.
+# Set WSL2Support=true for whole NVIDIA GPUs on trusted WSL2 nodes.
+# CUDA_VISIBLE_DEVICES selects the allocated GPUs. All GPUs remain accessible via /dev/dxg.
+# Restart the plugin after a GPU topology change.
+# This defaults HAMiCoreSupport to false and requires nvidiaDriverRoot=/.
 # Example:
 #   featureGates:
 #     HAMiCoreSupport: true

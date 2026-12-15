@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -201,6 +202,13 @@ func (cdi *CDIHandler) CreateClaimSpecFile(claimUID string, preparedDevices Prep
 		return fmt.Errorf("failed to get common CDI spec edits: %w", err)
 	}
 
+	if cdi.cdiMode == nvcdi.ModeWsl {
+		// The common edits cache is shallow. Keep the UUID list claim-local.
+		edits := *commonEdits.ContainerEdits
+		edits.Env = append(slices.Clone(edits.Env), wslCUDASelection(preparedDevices))
+		commonEdits.ContainerEdits = &edits
+	}
+
 	var deviceSpecs []cdispec.Device
 
 	for _, group := range preparedDevices {
@@ -320,18 +328,45 @@ func (cdi *CDIHandler) CreateClaimSpecFile(claimUID string, preparedDevices Prep
 	// Write the per-claim spec that was generated above to the filesystem. As
 	// it is bound to a DRA ResourceClaim, it's transient (bound to the lifetime
 	// of a container). Hence, Use the "transient spec" concept from CDI.
-	specName := cdiapi.GenerateTransientSpecName(cdiVendor, cdiClaimClass, claimUID)
-	klog.V(6).Infof("Writing CDI spec '%s' for claim '%s'", specName, claimUID)
-	result := cdi.writeSpec(spec, specName)
+	path := cdi.claimSpecPath(claimUID)
+	klog.V(6).Infof("Writing CDI spec '%s' for claim '%s'", path, claimUID)
+	result := cdi.writeSpec(spec, path)
 
 	klog.V(7).Infof("t_gen_write_cdi_spec %.3f s", time.Since(tws0).Seconds())
 	return result
 }
 
+func (cdi *CDIHandler) claimSpecPath(claimUID string) string {
+	name := cdiapi.GenerateTransientSpecName(cdiVendor, cdiClaimClass, claimUID)
+	return filepath.Join(cdi.cdiRoot, name+".yaml")
+}
+
+// A transient spec can disappear while its completed checkpoint survives.
+// WSL2 full GPUs need no additional per-claim edits to regenerate the file.
+func (cdi *CDIHandler) ensureClaimSpecFile(claimUID string, devices PreparedDevices) error {
+	path := cdi.claimSpecPath(claimUID)
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return cdi.CreateClaimSpecFile(claimUID, devices)
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	// Specs from single-GPU releases have no CUDA selection.
+	existing, err := cdiapi.ReadSpec(path, 0)
+	if err != nil || !slices.Contains(existing.ContainerEdits.Env, wslCUDASelection(devices)) {
+		return cdi.CreateClaimSpecFile(claimUID, devices)
+	}
+	return nil
+}
+
 func (cdi *CDIHandler) DeleteClaimSpecFile(claimUID string) error {
-	specName := cdiapi.GenerateTransientSpecName(cdiVendor, cdiClaimClass, claimUID)
-	klog.V(6).Infof("Delete CDI spec file: '%s', claim '%s'", specName, claimUID)
-	err := os.Remove(filepath.Join(cdi.cdiRoot, specName+".yaml"))
+	path := cdi.claimSpecPath(claimUID)
+	klog.V(6).Infof("Delete CDI spec file: '%s', claim '%s'", path, claimUID)
+	err := os.Remove(path)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -383,7 +418,7 @@ func (cdi *CDIHandler) GetDevNodesForMigDevice(mlt *MigLiveTuple) ([]*cdispec.De
 }
 
 // Write CDI spec to the filesystem.
-func (cdi *CDIHandler) writeSpec(spec spec.Interface, specName string) error {
+func (cdi *CDIHandler) writeSpec(spec spec.Interface, path string) error {
 	// Transform the spec to make it aware that it is running inside a container.
 	err := transformroot.New(
 		transformroot.WithRoot(cdi.driverRoot),
@@ -394,6 +429,6 @@ func (cdi *CDIHandler) writeSpec(spec spec.Interface, specName string) error {
 		return fmt.Errorf("failed to transform driver root in CDI spec: %w", err)
 	}
 
-	klog.V(7).Infof("Write CDI spec: %s", specName)
-	return spec.Save(filepath.Join(cdi.cdiRoot, specName+".yaml"))
+	klog.V(7).Infof("Write CDI spec: %s", path)
+	return spec.Save(path)
 }

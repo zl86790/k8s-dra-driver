@@ -11,15 +11,20 @@ if [ -z "$NVIDIA_DRIVER_ROOT" ]; then
     export NVIDIA_DRIVER_ROOT="/"
 fi
 
-# Remove trailing slash (if existing) and get last path element.
-_driver_root_path="/driver-root-parent/$(basename "${NVIDIA_DRIVER_ROOT%/}")"
+if [ "${WSL2_SUPPORT:-}" = "true" ]; then
+    # The WSL shims are mounted at their host paths. NVML loads libdxcore by soname.
+    wsl_lib=/usr/lib/wsl/lib
+else
+    # Remove trailing slash (if existing) and get last path element.
+    _driver_root_path="/driver-root-parent/$(basename "${NVIDIA_DRIVER_ROOT%/}")"
 
-# Create in-container path /driver-root as a symlink. Expectation: link may be
-# broken initially (e.g., if the GPU operator isn't deployed yet. The link heals
-# once the driver becomes mounted (e.g., once GPU operator provides the driver
-# on the host at /run/nvidia/driver).
-echo "create symlink: /driver-root -> ${_driver_root_path}"
-ln -s "${_driver_root_path}" /driver-root
+    # Create in-container path /driver-root as a symlink. Expectation: link may be
+    # broken initially (e.g., if the GPU operator isn't deployed yet. The link heals
+    # once the driver becomes mounted (e.g., once GPU operator provides the driver
+    # on the host at /run/nvidia/driver).
+    echo "create symlink: /driver-root -> ${_driver_root_path}"
+    ln -s "${_driver_root_path}" /driver-root
+fi
 
 emit_common_err () {
     printf '%b' \
@@ -33,6 +38,17 @@ emit_common_err () {
 }
 
 validate_and_exit_on_success () {
+    if [ "${WSL2_SUPPORT:-}" = "true" ]; then
+        if [ ! -c /dev/dxg ]; then
+            echo "/dev/dxg is not a character device"
+        elif [ ! -f "$wsl_lib/libnvidia-ml.so.1" ] || [ ! -x "$wsl_lib/nvidia-smi" ]; then
+            echo "Missing NVML or nvidia-smi under $wsl_lib"
+        elif env -i LD_LIBRARY_PATH="$wsl_lib" LD_PRELOAD="$wsl_lib/libnvidia-ml.so.1" \
+                "$wsl_lib/nvidia-smi" --version; then
+            exit 0
+        fi
+        return
+    fi
     echo -n "$(date -u +"%Y-%m-%dT%H:%M:%SZ")  /driver-root (${NVIDIA_DRIVER_ROOT} on host): "
 
     # Search specific set of directories (not recursively: not required, and
@@ -69,25 +85,6 @@ validate_and_exit_on_success () {
         -maxdepth 1 -type f -name "libnvidia-ml.so.1" 2> /dev/null | head -n1
     )
 
-    # WSL2 (feature gate WSL2Support): the chart mounts /usr/lib/wsl at its
-    # host path instead of a driver root, so the shims are looked up directly.
-    # NVML loads libdxcore.so by soname, so the dynamic loader has to be told
-    # where to find it; `env -i` below drops anything inherited from the Pod.
-    _wsl_loader_env=()
-    if [ "${WSL2_SUPPORT:-}" = "true" ]; then
-        _wsl_lib=/usr/lib/wsl/lib
-        if [ ! -c /dev/dxg ]; then
-            echo -n "/dev/dxg: not a character device, "
-        fi
-        if [ -f "${_wsl_lib}/nvidia-smi" ]; then
-            NV_PATH="${_wsl_lib}/nvidia-smi"
-        fi
-        if [ -f "${_wsl_lib}/libnvidia-ml.so.1" ]; then
-            NV_LIB_PATH="${_wsl_lib}/libnvidia-ml.so.1"
-        fi
-        _wsl_loader_env+=("LD_LIBRARY_PATH=${_wsl_lib}")
-    fi
-
     if [ -z "${NV_PATH}" ]; then
         echo -n "nvidia-smi: not found, "
     else
@@ -111,10 +108,10 @@ validate_and_exit_on_success () {
         # correctly. All GPUs on the node may be on the vfio-pci driver
         # (prepared in passthrough-mode for KubeVirt/Kata workloads etc). So we
         # run 'nvidia-smi --version' to avoid GPU initialization.
-        echo "invoke: env -i ${_wsl_loader_env[*]:+${_wsl_loader_env[*]} }LD_PRELOAD=${NV_LIB_PATH} ${NV_PATH} --version"
+        echo "invoke: env -i LD_PRELOAD=${NV_LIB_PATH} ${NV_PATH} --version"
 
         # Always show stderr, maybe hide or filter stdout?
-        env -i "${_wsl_loader_env[@]}" LD_PRELOAD="${NV_LIB_PATH}" "${NV_PATH}" --version
+        env -i LD_PRELOAD="${NV_LIB_PATH}" "${NV_PATH}" --version
         RCODE="$?"
 
         # For checking GPU driver health: rely on nvidia-smi's exit code. Rely

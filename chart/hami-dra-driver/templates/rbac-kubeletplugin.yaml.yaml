@@ -108,7 +108,7 @@ metadata:
   namespace: {{ include "hami-dra-driver.namespace" . }}
   labels:
     {{- include "hami-dra-driver.labels" . | nindent 4 }}
-{{- if (and .Values.resources.gpus.enabled .Values.featureGates.MPSSupport) }}
+{{- if and .Values.resources.gpus.enabled (default dict .Values.featureGates).MPSSupport }}
 rules:
 - apiGroups:
   - apps

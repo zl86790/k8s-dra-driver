@@ -308,6 +308,10 @@ func newApp() *cli.App {
 
 // Input validation of CLI flags.
 func validateCLIFlags(flags *Flags) error {
+	if wsl2Enabled() && (flags.hostDriverRoot != "/" || flags.containerDriverRoot != "/") {
+		return fmt.Errorf("WSL2Support requires --nvidia-driver-root=/ and --container-driver-root=/")
+	}
+
 	if featuregates.Enabled(featuregates.PassthroughSupport) {
 		if flags.hostRoot == "" {
 			return fmt.Errorf("host root is required when PassthroughSupport feature gate is enabled")

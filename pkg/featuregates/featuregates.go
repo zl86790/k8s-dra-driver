@@ -107,8 +107,9 @@ const (
 	// shares is enabled.
 	ConsumableShares featuregate.Feature = "ConsumableShares"
 
-	// WSL2Support enables allocating the single NVIDIA GPU of a WSL2 node as a
-	// full GPU. GPU identity is the UUID (NVML reports no minor numbers) and
+	// WSL2Support enables allocating whole NVIDIA GPUs on trusted WSL2 nodes.
+	// CUDA selection via environment variables does not enforce isolation.
+	// GPU identity is the UUID (NVML reports no minor numbers) and
 	// CDI specs use the Toolkit's WSL mode (/dev/dxg plus driver libraries).
 	// Mutually exclusive with every sharing, partitioning, MIG, passthrough
 	// and device-health feature.
@@ -323,7 +324,7 @@ func ValidateFeatureGates() error {
 		return fmt.Errorf("feature gate %s requires %s to also be enabled", DeviceMetadata, PassthroughSupport)
 	}
 
-	// WSL2Support allocates one full GPU exclusively.
+	// WSL2Support allocates whole GPUs.
 	if Enabled(WSL2Support) {
 		for _, other := range wsl2ExclusiveFeatureGates {
 			if Enabled(other) {

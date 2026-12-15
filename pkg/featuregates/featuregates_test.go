@@ -550,7 +550,11 @@ func TestValidateFeatureGates(t *testing.T) {
 			description:  "should fail when HAMiCoreSupport is combined with " + string(other),
 		})
 	}
-	for _, other := range wsl2ExclusiveFeatureGates {
+	// Keep the contract independent of the implementation's exclusion list.
+	for _, other := range []featuregate.Feature{
+		HAMiCoreSupport, TimeSlicingSettings, MPSSupport, PassthroughSupport, NVMLDeviceHealthCheck,
+		DynamicMIG, ComputeDomainCliques, ConsumableShares, FabricManagerPartitioning,
+	} {
 		tests = append(tests, struct {
 			name         string
 			fgMap        map[featuregate.Feature]bool

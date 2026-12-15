@@ -209,4 +209,21 @@ func TestRootGetDriverAndBinaryPaths(t *testing.T) {
 
 	_, err = root(t.TempDir()).getDriverLibraryPath()
 	require.Error(t, err)
+
+	// WSL2 must never use native files, even at the driver's root.
+	setWSL2SupportForTest(t, true)
+	writeFile("libnvidia-ml.so.1")
+	writeFile("nvidia-smi")
+	_, err = r.getDriverLibraryPath()
+	require.Error(t, err)
+	_, err = r.getNvidiaSMIPath()
+	require.Error(t, err)
+	wantNVML = writeFile("usr/lib/wsl/lib/libnvidia-ml.so.1")
+	wantSMI = writeFile("usr/lib/wsl/lib/nvidia-smi")
+	got, err = r.getDriverLibraryPath()
+	require.NoError(t, err)
+	require.Equal(t, wantNVML, got)
+	got, err = r.getNvidiaSMIPath()
+	require.NoError(t, err)
+	require.Equal(t, wantSMI, got)
 }

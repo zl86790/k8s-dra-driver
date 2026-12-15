@@ -221,13 +221,6 @@ func (l deviceLib) GetPerGpuAllocatableDevices(indices ...int) (*PerGPUAllocatab
 	}
 	defer shutdown()
 
-	if wsl2Enabled() {
-		// Before any index filtering: the WSL CDI spec exposes every GPU.
-		if err := wsl2ValidateSingleGPU(l.nvmllib); err != nil {
-			return nil, fmt.Errorf("WSL2Support requires exactly one NVIDIA GPU: %w", err)
-		}
-	}
-
 	perGPUAllocatable := &PerGPUAllocatableDevices{
 		allocatablesMap: make(map[PCIBusID]AllocatableDevices),
 	}
@@ -262,6 +255,14 @@ func (l deviceLib) GetPerGpuAllocatableDevices(indices ...int) (*PerGPUAllocatab
 
 		// Store gpuInfo object for later re-use (lookup by UUID).
 		l.gpuInfosByUUID[gpuInfo.UUID] = gpuInfo
+		if wsl2Enabled() {
+			// WSL adapters may share a PCI bus ID. Keep full GPUs keyed by
+			// UUID within the group and skip native MIG and PCI lookups.
+			if perGPUAllocatable.GetAllocatableDevice(gpuInfo.CanonicalName()) != nil {
+				return fmt.Errorf("duplicate WSL2 GPU UUID %q", gpuInfo.UUID)
+			}
+			return perGPUAllocatable.AddAllocatableDevice(parentdev)
+		}
 		l.gpuUUIDbyPCIBusID[gpuInfo.pciBusID] = gpuInfo.UUID
 
 		if featuregates.Enabled(featuregates.HAMiCoreSupport) {

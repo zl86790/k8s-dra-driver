@@ -41,14 +41,32 @@
 {{- fail $error }}
 {{- end }}
 
-{{- if and .Values.featureGates (hasKey .Values.featureGates "WSL2Support") (not (kindIs "bool" .Values.featureGates.WSL2Support)) }}
-{{- fail "featureGates.WSL2Support must be a boolean (true or false), e.g. --set featureGates.WSL2Support=true" }}
+{{- $gates := .Values.featureGates | default dict }}
+{{/* A quoted "false" would enable mounts or RBAC in boolean template conditions. */}}
+{{- $chartGates := list "WSL2Support" "PassthroughSupport" "MPSSupport" }}
+{{- range $key, $value := $gates }}
+{{- if and (or $gates.WSL2Support (has $key $chartGates)) (not (kindIs "bool" $value)) }}
+{{- fail (printf "featureGates.%s must be a boolean (true or false)" $key) }}
+{{- end }}
 {{- end }}
 
-{{/*
-  Guards for WSL2Support=true: configurations this mode does not support.
-*/}}
-{{- if eq (include "hami-dra-driver.wsl2Support" .) "true" }}
+{{- if $gates.WSL2Support }}
+{{/* Match the driver's WSL2 exclusions. DeviceMetadata also requires passthrough. */}}
+{{- range $key := list
+    "HAMiCoreSupport" "TimeSlicingSettings" "MPSSupport" "PassthroughSupport" "NVMLDeviceHealthCheck"
+    "DynamicMIG" "ComputeDomainCliques" "ConsumableShares" "FabricManagerPartitioning" "DeviceMetadata" }}
+{{- if get $gates $key }}
+{{- fail (printf "WSL2Support is incompatible with featureGates.%s=true" $key) }}
+{{- end }}
+{{- end }}
+{{- range .Values.kubeletPlugin.containers.gpus.env }}
+{{- if eq .name "FEATURE_GATES" }}
+{{- fail "Use featureGates instead of overriding FEATURE_GATES in WSL2 mode" }}
+{{- end }}
+{{- end }}
+{{- if ne .Values.nvidiaDriverRoot "/" }}
+{{- fail "WSL2Support requires nvidiaDriverRoot=/" }}
+{{- end }}
 {{- if .Values.monitor.enabled }}
 {{- fail "monitor.enabled=true is not supported with featureGates.WSL2Support: the vGPU monitor needs the NVIDIA runtime and HAMi-Core." }}
 {{- end }}

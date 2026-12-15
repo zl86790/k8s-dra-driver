@@ -20,7 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
@@ -32,63 +32,26 @@ import (
 	"github.com/Project-HAMi/k8s-dra-driver/pkg/featuregates"
 )
 
-// WSL2 support: allocating the single NVIDIA GPU of a Windows Subsystem for
-// Linux 2 node as a full GPU.
-//
-// WSL2 exposes the Windows NVIDIA driver through one device node (/dev/dxg)
-// and a set of shims under /usr/lib/wsl/lib (NVML, libdxcore.so, nvidia-smi,
-// libcuda) backed by the Windows driver store mounted at /usr/lib/wsl/drivers.
-// There are no per-GPU /dev/nvidia* nodes and NVML reports no minor numbers,
-// so a GPU is identified by its UUID and its CDI spec is the Toolkit's WSL
-// spec: a single "all" device exposing /dev/dxg plus the driver libraries.
-// That spec cannot select a GPU, which is why every code path below insists on
-// exactly one GPU.
-//
-// Everything in this file is only in effect when the WSL2Support feature gate
-// is enabled explicitly; wsl2Enabled() is the only place the gate is read.
-
+// WSL2 exposes every adapter through /dev/dxg. Its CDI backend cannot select
+// a GPU by UUID. CUDA_VISIBLE_DEVICES selects whole GPUs for cooperating
+// workloads. Topology must stay fixed until the plugin restarts.
 const (
-	// wslDXGDevicePath is the only GPU device node WSL2 exposes.
 	wslDXGDevicePath = "/dev/dxg"
-	// wslDriverDir holds the driver shims and the driver store mount. The chart
-	// mounts it at the same path inside the plugin container, so host paths and
-	// container paths are identical.
-	wslDriverDir = "/usr/lib/wsl"
-	// wslDriverLibDir holds NVML, libdxcore.so and nvidia-smi.
-	wslDriverLibDir = wslDriverDir + "/lib"
-	// wslKernelReleaseFile and wslKernelReleaseMarker identify the WSL2 kernel.
-	wslKernelReleaseFile   = "/proc/sys/kernel/osrelease"
-	wslKernelReleaseMarker = "microsoft-standard-WSL2"
-	// wslGPUUUIDPrefix is the prefix of an NVIDIA GPU UUID.
+	wslDriverLibDir  = "/usr/lib/wsl/lib"
 	wslGPUUUIDPrefix = "GPU-"
-	// wslDeviceNamePrefix prefixes the UUID-derived device name.
-	wslDeviceNamePrefix = "gpu-wsl-"
 )
 
-// wsl2Enabled reports whether WSL2 support was explicitly enabled.
 func wsl2Enabled() bool {
 	return featuregates.Enabled(featuregates.WSL2Support)
 }
 
-// wsl2ExtraSearchPaths returns the directories to search in addition to the
-// regular ones for the NVML library and nvidia-smi.
-func wsl2ExtraSearchPaths() []string {
-	if !wsl2Enabled() {
-		return nil
-	}
-	return []string{wslDriverLibDir}
-}
-
-// validateWSL2Platform verifies that the plugin container sees the WSL2
-// environment this mode relies on: the WSL2 kernel, /dev/dxg and the driver
-// shims at their host paths.
 func validateWSL2Platform() error {
-	release, err := os.ReadFile(wslKernelReleaseFile)
+	release, err := os.ReadFile("/proc/sys/kernel/osrelease")
 	if err != nil {
-		return fmt.Errorf("unable to read %s: %w", wslKernelReleaseFile, err)
+		return err
 	}
-	if !strings.Contains(string(release), wslKernelReleaseMarker) {
-		return fmt.Errorf("%s does not identify the WSL2 kernel (%q missing)", wslKernelReleaseFile, wslKernelReleaseMarker)
+	if !strings.Contains(string(release), "microsoft-standard-WSL2") {
+		return errors.New("kernel release does not identify WSL2")
 	}
 
 	info, err := os.Stat(wslDXGDevicePath)
@@ -99,33 +62,16 @@ func validateWSL2Platform() error {
 		return fmt.Errorf("%s is not a character device", wslDXGDevicePath)
 	}
 
-	for _, name := range []string{"libnvidia-ml.so.1", "libdxcore.so", "nvidia-smi"} {
-		if _, err := os.Stat(filepath.Join(wslDriverLibDir, name)); err != nil {
-			return fmt.Errorf("unable to access %s: %w", filepath.Join(wslDriverLibDir, name), err)
-		}
-	}
-
-	return nil
-}
-
-// wslNormalizeUUID validates an NVIDIA GPU UUID and returns it in canonical
-// lowercase form without the "GPU-" prefix.
-func wslNormalizeUUID(gpuUUID string) (string, error) {
-	if !strings.HasPrefix(gpuUUID, wslGPUUUIDPrefix) {
-		return "", fmt.Errorf("invalid NVIDIA GPU UUID: missing %q prefix", wslGPUUUIDPrefix)
-	}
-	parsed, err := uuid.Parse(strings.TrimPrefix(gpuUUID, wslGPUUUIDPrefix))
-	if err != nil {
-		return "", fmt.Errorf("invalid NVIDIA GPU UUID: %w", err)
-	}
-	return parsed.String(), nil
+	// NVML and nvidia-smi are checked by the driver root lookups.
+	_, err = os.Stat(wslDriverLibDir + "/libdxcore.so")
+	return err
 }
 
 // wslGPUDeviceName derives the announced device name from the GPU UUID. Unlike
 // a minor number the UUID is available on WSL2 and is part of the checkpointed
 // GpuInfo, so the name survives a checkpoint round-trip.
 func wslGPUDeviceName(gpuUUID string) DeviceName {
-	return DeviceName(wslDeviceNamePrefix + strings.ToLower(strings.TrimPrefix(gpuUUID, wslGPUUUIDPrefix)))
+	return "gpu-wsl-" + strings.ToLower(strings.TrimPrefix(gpuUUID, wslGPUUUIDPrefix))
 }
 
 // wsl2IgnoreUnsupportedMinor reports whether an NVML error from GetMinorNumber
@@ -139,39 +85,18 @@ func wsl2IgnoreUnsupportedMinor(ret nvml.Return) bool {
 	return true
 }
 
-// wsl2ValidateSingleGPU rejects anything but exactly one visible NVIDIA GPU.
-// It runs before any index filtering, because the WSL CDI spec exposes the
-// only /dev/dxg node and therefore every GPU at once.
-func wsl2ValidateSingleGPU(nvmllib nvml.Interface) error {
-	count, ret := nvmllib.DeviceGetCount()
-	if ret != nvml.SUCCESS {
-		return fmt.Errorf("error getting device count: %w", ret)
-	}
-	switch count {
-	case 1:
-		return nil
-	case 0:
-		return errors.New("no NVIDIA GPU is visible")
-	default:
-		return fmt.Errorf("%d NVIDIA GPUs are visible", count)
-	}
-}
-
-// wsl2ValidateGPU rejects a discovered GPU that cannot be announced as the
-// single full GPU: an unusable UUID, MIG mode, or a hardware partition.
+// WSL device names require a hyphenated NVIDIA UUID. Keep the original UUID
+// for NVML and checkpoint comparisons.
 func wsl2ValidateGPU(gpuInfo *GpuInfo) error {
-	normalized, err := wslNormalizeUUID(gpuInfo.UUID)
-	if err != nil {
-		return err
+	id, ok := strings.CutPrefix(gpuInfo.UUID, wslGPUUUIDPrefix)
+	if !ok {
+		return errors.New("invalid NVIDIA GPU UUID: missing GPU- prefix")
 	}
-	if string(wslGPUDeviceName(gpuInfo.UUID)) != wslDeviceNamePrefix+normalized {
-		return fmt.Errorf("GPU UUID is not in canonical form")
+	if len(id) != 36 || uuid.Validate(id) != nil {
+		return errors.New("invalid NVIDIA GPU UUID: expected canonical form")
 	}
 	if gpuInfo.migEnabled {
 		return fmt.Errorf("%s has MIG mode enabled", gpuInfo.CanonicalName())
-	}
-	if gpuInfo.gpuModuleID != 0 || len(gpuInfo.partitionsBySize) != 0 {
-		return fmt.Errorf("%s is partitioned", gpuInfo.CanonicalName())
 	}
 	return nil
 }
@@ -208,60 +133,95 @@ func validateWSLDeviceSpecs(devs []cdispec.Device) error {
 // announced. The common edits require DXCore to enumerate the adapter and the
 // driver store; the device spec must be the single /dev/dxg spec.
 func wsl2ValidateCDI(cdi *CDIHandler, fullGPUuuids []string) error {
-	if len(fullGPUuuids) != 1 {
-		return fmt.Errorf("expected exactly one full GPU to announce, found %d", len(fullGPUuuids))
+	if len(fullGPUuuids) == 0 {
+		return errors.New("no NVIDIA GPU is visible")
+	}
+	if len(fullGPUuuids) > 1 {
+		klog.Warning("WSL2 uses CUDA_VISIBLE_DEVICES for GPU selection. All GPUs remain accessible through /dev/dxg. Use only with trusted workloads.")
 	}
 	if _, err := cdi.GetCommonEditsCached(); err != nil {
 		return fmt.Errorf("unable to get common CDI edits: %w", err)
 	}
-	for _, gpuUUID := range fullGPUuuids {
-		if _, err := cdi.GetDeviceSpecsByUUIDCached(gpuUUID); err != nil {
-			return fmt.Errorf("unable to get CDI device spec for %s: %w", wslGPUDeviceName(gpuUUID), err)
+	for _, id := range fullGPUuuids {
+		if _, err := cdi.GetDeviceSpecsByUUIDCached(id); err != nil {
+			return fmt.Errorf("unable to get WSL CDI device spec: %w", err)
 		}
 	}
 	return nil
 }
 
-// wsl2VerifyPreparedIdentity guards the idempotent Prepare path, where
-// checkpointed devices are returned without preparing again. The WSL CDI spec
-// never fails for an unknown UUID, so a stale checkpoint entry (GPU replaced,
-// mode switched) would otherwise be reused silently. Each prepared device must
-// be part of the current allocation, be discovered right now, and carry the
-// UUID of that discovered GPU.
-func (s *DeviceState) wsl2VerifyPreparedIdentity(claim *resourceapi.ResourceClaim, pc *PreparedClaim) error {
+// Multiple requests can refer to the same GPU. Other drivers handle their
+// own results. Check the entire allocation before writing or reusing state.
+func (s *DeviceState) validateWSL2Claim(claim *resourceapi.ResourceClaim, pc *PreparedClaim) error {
 	if claim.Status.Allocation == nil {
 		return errors.New("claim has no allocation")
 	}
-
-	allocated := make(map[string]bool)
+	pool := s.config.flags.nodeName
+	expected := make(map[string]string)
+	requests := make(map[string]map[string]bool)
 	for _, result := range claim.Status.Allocation.Devices.Results {
-		if result.Driver == DriverName {
-			allocated[result.Device] = true
+		if result.Driver != DriverName {
+			continue
+		}
+		if result.Pool != pool {
+			return fmt.Errorf("allocated pool %q does not match node %q", result.Pool, pool)
+		}
+		if result.ShareID != nil || len(result.ConsumedCapacity) != 0 {
+			return errors.New("WSL2 requires a whole GPU allocation")
+		}
+		current := s.perGPUAllocatable.GetAllocatableDevice(result.Device)
+		if current == nil || current.Gpu == nil {
+			return fmt.Errorf("GPU %q was not discovered at startup", result.Device)
+		}
+		expected[result.Device] = current.Gpu.UUID
+		if requests[result.Request] == nil {
+			requests[result.Request] = make(map[string]bool)
+		}
+		requests[result.Request][result.Device] = true
+	}
+	if len(expected) == 0 {
+		return errors.New("claim has no WSL2 GPU allocation")
+	}
+	// CDI common edits apply to every consumer of this claim, including
+	// containers selecting just one request. Never widen that selection.
+	for _, devices := range requests {
+		if len(devices) != len(expected) {
+			return errors.New("WSL2 requires the same GPUs for every request in a claim; use one request with count for multiple GPUs")
 		}
 	}
-
-	prepared := 0
+	if pc.CheckpointState != ClaimCheckpointStatePrepareCompleted {
+		return nil
+	}
 	for _, group := range pc.PreparedDevices {
+		if group == nil || len(group.Devices) == 0 {
+			return errors.New("empty WSL2 checkpoint group")
+		}
 		for _, dev := range group.Devices {
-			prepared++
-			if dev.Type() != GpuDeviceType || dev.Gpu == nil || dev.Gpu.Device == nil || dev.Gpu.Info == nil {
-				return fmt.Errorf("prepared device %d is not a checkpointed full GPU", prepared)
+			if dev.Type() != GpuDeviceType || dev.Gpu.Device == nil || dev.Gpu.Info == nil {
+				return errors.New("expected a checkpointed full GPU")
 			}
-			name := dev.Gpu.Device.DeviceName
-			if !allocated[name] {
-				return fmt.Errorf("prepared device %q is not part of the current allocation", name)
+			d := dev.Gpu.Device
+			id, ok := expected[d.DeviceName]
+			if !ok || d.PoolName != pool || dev.Gpu.Info.UUID != id {
+				return fmt.Errorf("unexpected checkpointed GPU %s/%s", d.PoolName, d.DeviceName)
 			}
-			current := s.perGPUAllocatable.GetAllocatableDevice(name)
-			if current == nil || current.Gpu == nil {
-				return fmt.Errorf("prepared device %q is not currently discovered", name)
-			}
-			if current.Gpu.UUID != dev.Gpu.Info.UUID {
-				return fmt.Errorf("prepared device %q was prepared for a different GPU", name)
-			}
+			delete(expected, d.DeviceName)
 		}
 	}
-	if prepared == 0 {
-		return errors.New("claim has no prepared devices")
+	if len(expected) != 0 {
+		return errors.New("checkpoint is missing allocated WSL2 GPUs")
 	}
 	return nil
+}
+
+// Use one stable selection per claim, independent of enumeration and map order.
+func wslCUDASelection(devices PreparedDevices) string {
+	var ids []string
+	for _, group := range devices {
+		for _, dev := range group.Devices {
+			ids = append(ids, dev.Gpu.Info.UUID)
+		}
+	}
+	slices.Sort(ids)
+	return "CUDA_VISIBLE_DEVICES=" + strings.Join(ids, ",")
 }
