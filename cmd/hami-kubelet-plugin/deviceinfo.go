@@ -120,7 +120,12 @@ type VfioDeviceInfo struct {
 // objects). There is quite a bit of history to using the minor number for
 // device announcement. Some context can be found at
 // https://sigs.k8s.io/dra-driver-nvidia-gpu/issues/563#issuecomment-3345631087.
+// On WSL2 NVML reports no minor numbers; the name is derived from the UUID
+// there (see wsl.go).
 func (d *GpuInfo) CanonicalName() DeviceName {
+	if wsl2Enabled() {
+		return wslGPUDeviceName(d.UUID)
+	}
 	return fmt.Sprintf("gpu-%d", d.minor)
 }
 

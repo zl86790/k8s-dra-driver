@@ -19,11 +19,19 @@ package main
 import (
 	nvdevice "github.com/NVIDIA/go-nvlib/pkg/nvlib/device"
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
+	"github.com/NVIDIA/nvidia-container-toolkit/pkg/nvcdi"
 	"github.com/sirupsen/logrus"
 )
 
 // cdiOption represents a functional option for constructing a CDI handler.
 type cdiOption func(*CDIHandler)
+
+// WithCDIMode provides an cdiOption to set the nvcdi mode used by the 'cdi' interface (nvml if unset).
+func WithCDIMode(mode nvcdi.Mode) cdiOption {
+	return func(c *CDIHandler) {
+		c.cdiMode = mode
+	}
+}
 
 // WithDriverRoot provides an cdiOption to set the driver root used by the 'cdi' interface.
 func WithDriverRoot(root string) cdiOption {

@@ -528,6 +528,12 @@ func TestValidateFeatureGates(t *testing.T) {
 			expectError: false,
 			description: "should be valid when only HAMiCoreSupport is enabled",
 		},
+		{
+			name:        "Only WSL2Support enabled",
+			fgMap:       map[featuregate.Feature]bool{WSL2Support: true},
+			expectError: false,
+			description: "should be valid when only WSL2Support is enabled",
+		},
 	}
 	for _, other := range []featuregate.Feature{TimeSlicingSettings, MPSSupport, PassthroughSupport, DynamicMIG, ComputeDomainCliques, ConsumableShares, FabricManagerPartitioning} {
 		tests = append(tests, struct {
@@ -542,6 +548,21 @@ func TestValidateFeatureGates(t *testing.T) {
 			expectError:  true,
 			errorMessage: "feature gate HAMiCoreSupport is currently mutually exclusive with " + string(other),
 			description:  "should fail when HAMiCoreSupport is combined with " + string(other),
+		})
+	}
+	for _, other := range wsl2ExclusiveFeatureGates {
+		tests = append(tests, struct {
+			name         string
+			fgMap        map[featuregate.Feature]bool
+			expectError  bool
+			errorMessage string
+			description  string
+		}{
+			name:         "WSL2Support enabled with " + string(other),
+			fgMap:        map[featuregate.Feature]bool{WSL2Support: true, other: true, IMEXDaemonsWithDNSNames: true},
+			expectError:  true,
+			errorMessage: "feature gate WSL2Support is currently mutually exclusive with " + string(other),
+			description:  "should fail when WSL2Support is combined with " + string(other),
 		})
 	}
 

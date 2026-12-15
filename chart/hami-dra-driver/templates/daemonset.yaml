@@ -4,6 +4,7 @@
 {{- if not (kindIs "string" $preConfiguredDeviceMemory) }}
 {{- fail "driver.preConfiguredDeviceMemory must be a Kubernetes Quantity string, for example \"64Gi\" or \"0\"" }}
 {{- end }}
+{{- $wsl2 := eq (include "hami-dra-driver.wsl2Support" .) "true" }}
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -57,11 +58,21 @@ spec:
           value: {{ .Values.kubeletPlugin.kubeletRegistrarDirectoryPath | quote }}
         - name: KUBELET_PLUGINS_DIRECTORY_PATH
           value: {{ .Values.kubeletPlugin.kubeletPluginsDirectoryPath | quote }}
+        {{- if $wsl2 }}
+        - name: WSL2_SUPPORT
+          value: "true"
+        {{- end }}
         {{- with .Values.kubeletPlugin.containers.init.resources }}
         resources:
           {{- toYaml . | nindent 10 }}
         {{- end }}
         volumeMounts:
+        {{- if $wsl2 }}
+        # WSL2: the driver shims live at their host paths (see hack/kubelet-plugin-prestart.sh).
+        - name: host-wsl-driver
+          mountPath: /usr/lib/wsl
+          readOnly: true
+        {{- else }}
         - name: driver-root-parent
           mountPath: /driver-root-parent
           {{- if eq "/" .Values.nvidiaDriverRoot }}
@@ -69,6 +80,7 @@ spec:
           {{- else }}
           mountPropagation: HostToContainer
           {{- end }}
+        {{- end }}
       containers:
       - name: gpus
         image: {{ include "hami-dra-driver.fullimage" . }}
@@ -108,10 +120,12 @@ spec:
           periodSeconds: 30
           timeoutSeconds: 10
         {{- end }}
+        {{- if not $wsl2 }}
         lifecycle:
           postStart:
             exec:
               command: ["/bin/bash", "-c", "/usr/bin/vgpu-init.sh /usr/local/vgpu"]
+        {{- end }}
         env:
         - name: LOG_VERBOSITY
           value: {{ .Values.logVerbosity | quote }}
@@ -121,6 +135,15 @@ spec:
           value: {{ .Values.nvidiaDriverRoot | quote }}
         - name: NVIDIA_VISIBLE_DEVICES
           value: void
+        {{- if $wsl2 }}
+        # WSL2: /usr/lib/wsl is mounted at its host path, so the driver root
+        # seen by the container is "/": NVML, DXCore and the CDI spec all use
+        # host paths. DXCore is loaded by soname from /usr/lib/wsl/lib.
+        - name: DRIVER_ROOT_CTR_PATH
+          value: "/"
+        - name: LD_LIBRARY_PATH
+          value: /usr/lib/wsl/lib
+        {{- end }}
         - name: CDI_ROOT
           value: {{ .Values.driver.cdiRoot | quote }}
         - name: NVIDIA_MIG_CONFIG_DEVICES
@@ -166,9 +189,15 @@ spec:
           mountPropagation: Bidirectional
         - name: cdi
           mountPath: {{ .Values.driver.cdiRoot | quote }}
+        {{- if $wsl2 }}
+        - name: host-wsl-driver
+          mountPath: /usr/lib/wsl
+          readOnly: true
+        {{- else }}
         - name: driver-root
           mountPath: /driver-root
           mountPropagation: HostToContainer
+        {{- end }}
         - name: host-vgpu
           mountPath: /usr/local/vgpu
         - name: host-tmp
@@ -232,6 +261,14 @@ spec:
         hostPath:
           path: {{ .Values.driver.cdiRoot | quote }}
           type: ""
+      {{- if $wsl2 }}
+      # WSL2: shims (/usr/lib/wsl/lib) and driver store (/usr/lib/wsl/drivers),
+      # read-only, at their host paths. No driver-root bind of the host root.
+      - name: host-wsl-driver
+        hostPath:
+          path: /usr/lib/wsl
+          type: Directory
+      {{- else }}
       - name: driver-root-parent
         hostPath:
           {{- if eq "/" .Values.nvidiaDriverRoot }}
@@ -244,6 +281,7 @@ spec:
         hostPath:
           path: {{ .Values.nvidiaDriverRoot | quote }}
           type: DirectoryOrCreate
+      {{- end }}
       - name: host-vgpu
         hostPath:
           path: {{ clean (printf "%s/vgpu" $hostHookPath) | quote }}

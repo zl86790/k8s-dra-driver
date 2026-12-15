@@ -41,6 +41,22 @@
 {{- fail $error }}
 {{- end }}
 
+{{- if and .Values.featureGates (hasKey .Values.featureGates "WSL2Support") (not (kindIs "bool" .Values.featureGates.WSL2Support)) }}
+{{- fail "featureGates.WSL2Support must be a boolean (true or false), e.g. --set featureGates.WSL2Support=true" }}
+{{- end }}
+
+{{/*
+  Guards for WSL2Support=true: configurations this mode does not support.
+*/}}
+{{- if eq (include "hami-dra-driver.wsl2Support" .) "true" }}
+{{- if .Values.monitor.enabled }}
+{{- fail "monitor.enabled=true is not supported with featureGates.WSL2Support: the vGPU monitor needs the NVIDIA runtime and HAMi-Core." }}
+{{- end }}
+{{- if .Values.maskNvidiaDriverParams }}
+{{- fail "maskNvidiaDriverParams=true is not supported with featureGates.WSL2Support: /proc/driver/nvidia does not exist on WSL2." }}
+{{- end }}
+{{- end }}
+
 {{- if not (include "hami-dra-driver.resourceApiVersion" .) -}}
 {{- $error := "" }}
 {{- $error = printf "%s\nNo supported resource.k8s.io API version found in the cluster." $error }}

@@ -59,6 +59,7 @@ type CDIHandler struct {
 	devRoot           string
 	targetDriverRoot  string
 	nvidiaCDIHookPath string
+	cdiMode           nvcdi.Mode
 
 	specCache *utilcache.Expiring
 
@@ -84,6 +85,9 @@ func NewCDIHandler(opts ...cdiOption) (*CDIHandler, error) {
 	if h.nvdevice == nil {
 		h.nvdevice = nvdevice.New(h.nvml)
 	}
+	if h.cdiMode == "" {
+		h.cdiMode = nvcdi.ModeNvml
+	}
 
 	if h.nvcdiClaim == nil {
 		nvcdilib, err := nvcdi.New(
@@ -92,7 +96,7 @@ func NewCDIHandler(opts ...cdiOption) (*CDIHandler, error) {
 			nvcdi.WithDevRoot(h.devRoot),
 			nvcdi.WithLogger(h.logger),
 			nvcdi.WithNvmlLib(h.nvml),
-			nvcdi.WithMode("nvml"),
+			nvcdi.WithMode(h.cdiMode),
 			nvcdi.WithVendor(cdiVendor),
 			nvcdi.WithClass(cdiClaimClass),
 			nvcdi.WithNVIDIACDIHookPath(h.nvidiaCDIHookPath),
@@ -162,6 +166,13 @@ func (cdi *CDIHandler) GetDeviceSpecsByUUIDCached(uuid string) ([]cdispec.Device
 	klog.V(6).Infof("GetDeviceSpecsByID() called for %s, t_cdi_get_device_specs_by_id %.3f s", uuid, time.Since(t0).Seconds())
 	if err != nil {
 		return nil, err
+	}
+	if cdi.cdiMode == nvcdi.ModeWsl {
+		// The WSL backend ignores the UUID; make sure the spec we cache (and
+		// later index) is the single /dev/dxg spec.
+		if err := validateWSLDeviceSpecs(devs); err != nil {
+			return nil, err
+		}
 	}
 	cdi.specCache.Set(key, devs, time.Duration(5*time.Minute))
 	clone := make([]cdispec.Device, len(devs))

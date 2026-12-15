@@ -106,6 +106,13 @@ const (
 	// via --consumable-shares. Note: MPS sharing is not supported when consumable
 	// shares is enabled.
 	ConsumableShares featuregate.Feature = "ConsumableShares"
+
+	// WSL2Support enables allocating the single NVIDIA GPU of a WSL2 node as a
+	// full GPU. GPU identity is the UUID (NVML reports no minor numbers) and
+	// CDI specs use the Toolkit's WSL mode (/dev/dxg plus driver libraries).
+	// Mutually exclusive with every sharing, partitioning, MIG, passthrough
+	// and device-health feature.
+	WSL2Support featuregate.Feature = "WSL2Support"
 )
 
 // Feature gate Version fields use driver SemVer major.minor.
@@ -215,6 +222,13 @@ var defaultFeatureGates = map[featuregate.Feature]featuregate.VersionedSpecs{
 			Version:    version.MajorMinor(0, 5),
 		},
 	},
+	WSL2Support: {
+		{
+			Default:    false,
+			PreRelease: featuregate.Alpha,
+			Version:    version.MajorMinor(0, 5),
+		},
+	},
 }
 
 var (
@@ -309,7 +323,32 @@ func ValidateFeatureGates() error {
 		return fmt.Errorf("feature gate %s requires %s to also be enabled", DeviceMetadata, PassthroughSupport)
 	}
 
+	// WSL2Support allocates one full GPU exclusively.
+	if Enabled(WSL2Support) {
+		for _, other := range wsl2ExclusiveFeatureGates {
+			if Enabled(other) {
+				return fmt.Errorf("feature gate %s is currently mutually exclusive with %s", WSL2Support, other)
+			}
+		}
+	}
+
 	return nil
+}
+
+// wsl2ExclusiveFeatureGates lists the feature gates that cannot be combined
+// with WSL2Support: GPU sharing (HAMi-Core, consumable shares, time-slicing,
+// MPS), partitioning (MIG, fabric manager, compute domain cliques), passthrough
+// and NVML device health monitoring.
+var wsl2ExclusiveFeatureGates = []featuregate.Feature{
+	HAMiCoreSupport,
+	TimeSlicingSettings,
+	MPSSupport,
+	PassthroughSupport,
+	NVMLDeviceHealthCheck,
+	DynamicMIG,
+	ComputeDomainCliques,
+	ConsumableShares,
+	FabricManagerPartitioning,
 }
 
 // Enabled returns true if the specified feature gate is enabled in the global FeatureGates singleton.

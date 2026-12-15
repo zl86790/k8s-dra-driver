@@ -221,6 +221,13 @@ func (l deviceLib) GetPerGpuAllocatableDevices(indices ...int) (*PerGPUAllocatab
 	}
 	defer shutdown()
 
+	if wsl2Enabled() {
+		// Before any index filtering: the WSL CDI spec exposes every GPU.
+		if err := wsl2ValidateSingleGPU(l.nvmllib); err != nil {
+			return nil, fmt.Errorf("WSL2Support requires exactly one NVIDIA GPU: %w", err)
+		}
+	}
+
 	perGPUAllocatable := &PerGPUAllocatableDevices{
 		allocatablesMap: make(map[PCIBusID]AllocatableDevices),
 	}
@@ -241,6 +248,12 @@ func (l deviceLib) GetPerGpuAllocatableDevices(indices ...int) (*PerGPUAllocatab
 		}
 		if err != nil {
 			return fmt.Errorf("error getting info for GPU %v: %w", i, err)
+		}
+
+		if wsl2Enabled() {
+			if err := wsl2ValidateGPU(gpuInfo); err != nil {
+				return fmt.Errorf("GPU %v cannot be announced with WSL2Support: %w", i, err)
+			}
 		}
 
 		parentdev := &AllocatableDevice{
@@ -488,7 +501,7 @@ func (l deviceLib) obliterateStaleMIGDevices(expectedDeviceNames []DeviceName) e
 
 func (l deviceLib) getGpuInfo(index int, device nvdev.Device) (*GpuInfo, error) {
 	minor, ret := device.GetMinorNumber()
-	if ret != nvml.SUCCESS {
+	if ret != nvml.SUCCESS && !wsl2IgnoreUnsupportedMinor(ret) {
 		return nil, fmt.Errorf("error getting minor number for device %d: %w", index, ret)
 	}
 	uuid, ret := device.GetUUID()

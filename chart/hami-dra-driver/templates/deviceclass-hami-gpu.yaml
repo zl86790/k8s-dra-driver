@@ -10,7 +10,8 @@ metadata:
 spec:
   selectors:
   - cel:
-      expression: "device.driver == 'hami-core-gpu.project-hami.io' && device.attributes['hami-core-gpu.project-hami.io'].type == 'hami-gpu'"
+      {{- /* WSL2 mode announces plain full GPUs (type gpu), not HAMi-Core devices. */}}
+      expression: "device.driver == 'hami-core-gpu.project-hami.io' && device.attributes['hami-core-gpu.project-hami.io'].type == '{{ if eq (include "hami-dra-driver.wsl2Support" .) "true" }}gpu{{ else }}hami-gpu{{ end }}'"
   {{- if eq $resourceApiVersion "resource.k8s.io/v1" }}
   extendedResourceName: nvidia.com/gpu
   {{- end }}

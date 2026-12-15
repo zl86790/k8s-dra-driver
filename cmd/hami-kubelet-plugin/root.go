@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"k8s.io/klog/v2"
 )
@@ -41,7 +42,7 @@ var librarySearchPaths = []string{
 }
 
 func (r root) getDriverLibraryPath() (string, error) {
-	libraryPath, err := r.findFile("libnvidia-ml.so.1", librarySearchPaths...)
+	libraryPath, err := r.findFile("libnvidia-ml.so.1", append(slices.Clone(librarySearchPaths), wsl2ExtraSearchPaths()...)...)
 	if err != nil {
 		return "", err
 	}
@@ -68,7 +69,7 @@ func (r root) getNvidiaSMIPath() (string, error) {
 		"/usr/local/bin",
 	}
 
-	binaryPath, err := r.findFile("nvidia-smi", binarySearchPaths...)
+	binaryPath, err := r.findFile("nvidia-smi", append(binarySearchPaths, wsl2ExtraSearchPaths()...)...)
 	if err != nil {
 		return "", err
 	}

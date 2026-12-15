@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
+	"github.com/NVIDIA/nvidia-container-toolkit/pkg/nvcdi"
 	"github.com/pmezard/go-difflib/difflib"
 	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -126,6 +127,12 @@ func newFabricManager(nvdevlib *deviceLib, containerDriverRoot root) (*fabricman
 }
 
 func NewDeviceState(ctx context.Context, config *Config) (*DeviceState, error) {
+	if wsl2Enabled() {
+		if err := validateWSL2Platform(); err != nil {
+			return nil, fmt.Errorf("WSL2Support is enabled but this is not a supported WSL2 environment: %w", err)
+		}
+	}
+
 	containerDriverRoot := root(config.flags.containerDriverRoot)
 	devRoot := containerDriverRoot.getDevRoot()
 	klog.Infof("Using devRoot=%v", devRoot)
@@ -161,6 +168,10 @@ func NewDeviceState(ctx context.Context, config *Config) (*DeviceState, error) {
 		WithCDIRoot(config.flags.cdiRoot),
 		WithLogger(cdilogger),
 	}
+	if wsl2Enabled() {
+		// WSL2 has no per-GPU device nodes: CDI is the /dev/dxg spec (see wsl.go).
+		cdiOptions = append(cdiOptions, WithCDIMode(nvcdi.ModeWsl))
+	}
 	var vfioCDIHandler *vfioCDIHandler
 	if featuregates.Enabled(featuregates.PassthroughSupport) {
 		vfioCDIHandler, err = NewVfioCDIHandler(nvdevlib)
@@ -187,6 +198,14 @@ func NewDeviceState(ctx context.Context, config *Config) (*DeviceState, error) {
 
 	klog.V(2).Infof("Warming up CDI device spec cache for GPUs %v", fullGPUuuids)
 	cdi.WarmupDevSpecCache(fullGPUuuids)
+
+	if wsl2Enabled() {
+		// Fail before any device is announced if the WSL CDI spec cannot be
+		// generated in this container.
+		if err := wsl2ValidateCDI(cdi, fullGPUuuids); err != nil {
+			return nil, fmt.Errorf("WSL2 CDI validation failed: %w", err)
+		}
+	}
 
 	var hamiCoreManager *HAMiCoreManager
 	if featuregates.Enabled(featuregates.HAMiCoreSupport) {
@@ -328,6 +347,14 @@ func (s *DeviceState) Prepare(ctx context.Context, claim *resourceapi.ResourceCl
 	// unprepare noop: claim preparation started but not completed).
 	preparedClaim, exists := cp.V2.PreparedClaims[claimUID]
 	if exists && preparedClaim.CheckpointState == ClaimCheckpointStatePrepareCompleted {
+		if wsl2Enabled() {
+			// The WSL CDI spec never fails for an unknown GPU UUID, so the
+			// checkpointed devices have to be matched against the current GPU
+			// explicitly before they are reused.
+			if err := s.wsl2VerifyPreparedIdentity(claim, &preparedClaim); err != nil {
+				return nil, fmt.Errorf("refusing to reuse the prepared devices of claim %s: %w", claimUID, err)
+			}
+		}
 		// Make this a noop. Associated device(s) has/ave been prepared by us.
 		// Prepare() must be idempotent, as it may be invoked more than once per
 		// claim (and actual device preparation must happen at most once).
